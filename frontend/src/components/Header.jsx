@@ -23,14 +23,9 @@ function Header({ hasResults }) {
             </svg>
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <span className="text-base font-semibold tracking-tight text-slate-900">
-                BriefReady
-              </span>
-              <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
-                Beta
-              </span>
-            </div>
+            <span className="text-base font-semibold tracking-tight text-slate-900">
+              BriefReady
+            </span>
             <p className="text-xs text-slate-600 sm:text-sm">
               Turn unclear requests into clear project briefs.
             </p>
