@@ -3,83 +3,227 @@ import { z } from 'zod'
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
 
-export const briefAnalysisSchema = z.object({
+const GENERIC_PLACEHOLDER_PATTERN =
+  /^(deliverable|item|task|step|feature|module|phase|milestone|requirement|question|tbd|n\/a|none|placeholder)\s*#?\d*$/i
+
+const nonPlaceholderText = (minLen = 3) =>
+  z
+    .string()
+    .trim()
+    .min(minLen)
+    .refine((val) => !GENERIC_PLACEHOLDER_PATTERN.test(val), {
+      message: 'Generic placeholder text is not allowed.',
+    })
+
+/**
+ * Schema sent to Gemini structured output so the model populates every brief
+ * section explicitly instead of leaving projectBrief empty or generic.
+ */
+export const geminiOutputSchema = z.object({
   confirmedRequirements: z
-    .array(z.string().trim().min(1))
-    .describe('Requirements explicitly stated in the client request.'),
-  unclearRequirements: z
-    .array(z.string().trim().min(1))
+    .array(nonPlaceholderText(4))
     .describe(
-      'Requirements mentioned in the request that lack sufficient detail.'
+      'Requirements explicitly stated or directly implied in the original request. Include a feature here even if its implementation details are unclear.'
+    ),
+  unclearRequirements: z
+    .array(nonPlaceholderText(4))
+    .describe(
+      'Ambiguous details or implementation choices related to requested features that need clarification. Do not repeat items verbatim from confirmedRequirements.'
     ),
   missingRequirements: z
-    .array(z.string().trim().min(1))
-    .describe('Important project details not provided in the request.'),
+    .array(nonPlaceholderText(4))
+    .describe(
+      'Important domain-specific and project details absent from the request that must be gathered before implementation. Never list explicitly requested features as missing.'
+    ),
   supportingEvidence: z
     .array(
       z.object({
         phrase: z
           .string()
           .trim()
-          .min(1)
+          .min(2)
           .describe(
-            'Exact short verbatim phrase copied from the original request.'
+            'Exact short verbatim excerpt copied directly from the original request. Use each phrase in only one category with no overlapping excerpts.'
           ),
         category: z
           .enum(['confirmed', 'unclear', 'missing'])
-          .describe('Which requirement category this phrase supports.'),
+          .describe(
+            'Single classification category this excerpt supports (confirmed, unclear, or missing).'
+          ),
         note: z
           .string()
           .trim()
-          .min(1)
-          .describe('Brief explanation of why this phrase supports the point.'),
+          .min(8)
+          .describe(
+            'Concise explanation of why this excerpt supports the assigned classification.'
+          ),
       })
     )
-    .describe(
-      'Short verbatim excerpts from the original request supporting classifications.'
-    ),
-  projectBrief: z
-    .string()
-    .trim()
     .min(1)
     .describe(
-      'Clear editable project brief based only on confirmed details, with any assumptions explicitly labeled as assumptions.'
+      'Unique verbatim excerpts from the original request, each assigned to only one classification without duplicate or overlapping phrases.'
     ),
+  projectBriefSections: z.object({
+    projectOverview: z
+      .string()
+      .trim()
+      .min(25)
+      .describe(
+        'Concise 2-3 sentence description of the requested system, application, or website based strictly on the client request.'
+      ),
+    confirmedScope: z
+      .array(nonPlaceholderText(4))
+      .min(1)
+      .describe(
+        'Confirmed features and functionality explicitly requested by the client.'
+      ),
+    areasRequiringClarification: z
+      .array(nonPlaceholderText(4))
+      .describe(
+        'Requested features or implementation details that require confirmation before build.'
+      ),
+    assumptionsAndScopeBoundaries: z
+      .array(nonPlaceholderText(6))
+      .min(1)
+      .describe(
+        'Explicit working assumptions and scope boundaries. Explicitly state where missing information requires client confirmation rather than inventing facts.'
+      ),
+    outstandingDecisions: z
+      .array(nonPlaceholderText(6))
+      .min(1)
+      .describe(
+        'Key decisions and inputs that must be obtained from the client before development begins.'
+      ),
+  }),
   deliverablesChecklist: z
     .array(
       z.object({
         id: z.string().trim().min(1),
-        text: z.string().trim().min(1),
+        text: nonPlaceholderText(8).describe(
+          'Concrete, concise, actionable deliverable tailored to the request (never generic like "Deliverable 1").'
+        ),
+        isProposed: z
+          .boolean()
+          .describe(
+            'False if directly tied to confirmed scope; true if optional or proposed supporting work not explicitly requested.'
+          ),
       })
     )
-    .min(1)
-    .describe('Practical project deliverables relevant to the request.'),
+    .min(4)
+    .max(7)
+    .describe(
+      '4 to 7 practical deliverables tailored to the specific project request.'
+    ),
   clientQuestions: z
     .array(
       z.object({
         id: z.string().trim().min(1),
         priority: z.enum(['High', 'Medium', 'Low']),
-        question: z.string().trim().min(1),
-        rationale: z.string().trim().min(1),
+        questionType: z.enum(['Project Scope', 'Technical Implementation']),
+        question: nonPlaceholderText(10).describe(
+          'Clear question addressing an unclear or missing detail not already answered in the request.'
+        ),
+        rationale: nonPlaceholderText(10).describe(
+          'Short explanation of why the answer matters for functionality, scope, architecture, security, or timeline/budget.'
+        ),
       })
     )
-    .min(1)
+    .min(4)
+    .max(7)
     .describe(
-      'Prioritised follow-up questions to clarify unclear and missing information.'
+      '4 to 7 prioritised follow-up questions tailored to the domain and gaps in the request.'
     ),
 })
 
-const SYSTEM_INSTRUCTION = `You are a senior software project analyst helping freelancers and small engineering teams convert vague client project requests into clear, structured project briefs.
+/**
+ * Public API response schema validated after formatting and semantic checks.
+ */
+export const briefAnalysisSchema = z.object({
+  confirmedRequirements: z.array(nonPlaceholderText(4)),
+  unclearRequirements: z.array(nonPlaceholderText(4)),
+  missingRequirements: z.array(nonPlaceholderText(4)),
+  supportingEvidence: z
+    .array(
+      z.object({
+        phrase: z.string().trim().min(2),
+        category: z.enum(['confirmed', 'unclear', 'missing']),
+        note: z.string().trim().min(8),
+      })
+    )
+    .min(1),
+  projectBrief: z
+    .string()
+    .trim()
+    .min(60)
+    .refine((val) => !GENERIC_PLACEHOLDER_PATTERN.test(val), {
+      message: 'Project brief cannot be a generic placeholder.',
+    }),
+  deliverablesChecklist: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1),
+        text: nonPlaceholderText(8),
+        isProposed: z.boolean(),
+      })
+    )
+    .min(3)
+    .max(7),
+  clientQuestions: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1),
+        priority: z.enum(['High', 'Medium', 'Low']),
+        questionType: z.enum(['Project Scope', 'Technical Implementation']),
+        question: nonPlaceholderText(10),
+        rationale: nonPlaceholderText(10),
+      })
+    )
+    .min(3)
+    .max(7),
+})
+
+const SYSTEM_INSTRUCTION = `You are a senior software project analyst and solutions architect helping freelancers and small engineering teams convert vague client requests into accurate, actionable project briefs.
 
 Follow these strict rules:
-1. Analyze ONLY the user's project request. Do not invent features, deadlines, budgets, or client facts.
-2. confirmedRequirements: list only requirements explicitly stated in the request.
-3. unclearRequirements: list items mentioned by the client that are ambiguous or lack scope/detail.
-4. missingRequirements: list critical project information omitted by the client (e.g., timeline, budget, target platform, auth, hosting, content ownership, integrations).
-5. supportingEvidence: provide short, exact verbatim phrases copied directly from the user's request text (no paraphrasing, no ellipses, no invented quotes).
-6. projectBrief: write a clear, editable project brief grounded strictly in confirmed details. If you note any provisional scope or working assumptions, explicitly label them under an "Assumptions (To Confirm)" section rather than presenting them as facts.
-7. deliverablesChecklist: provide practical, concrete deliverables tailored to the request (each with a short unique id like "del-1" and concise text).
-8. clientQuestions: provide prioritised follow-up questions ("High", "Medium", "Low") with a brief rationale explaining why each answer affects scope, cost, or architecture.`
+1. GROUNDING & HONESTY:
+   - Analyze ONLY what the client actually wrote. Never invent features, timelines, budgets, or client facts.
+   - Where information is absent, explicitly state that client confirmation is required rather than guessing an answer.
+
+2. REQUIREMENT CLASSIFICATION (THREE DISTINCT CATEGORIES):
+   - confirmedRequirements: ONLY functionality explicitly stated or directly implied in the original request. A feature belongs here even when its implementation details are unclear (e.g., "Attendance management" is Confirmed even if how attendance is recorded is unclear).
+   - unclearRequirements: Details, workflows, or implementation options relating to confirmed features that are insufficiently specified (e.g., "Manual or automated attendance entry?", "Exact booking workflow and calendar sync scope"). NEVER duplicate a confirmed requirement verbatim here.
+   - missingRequirements: Important project information and domain-specific gaps absent from the request. NEVER classify an explicitly requested feature as Missing. Avoid repeating the exact same generic checklist for every project; prioritize domain-relevant gaps based on the project type:
+     * E-commerce: product catalogue size/variants, inventory/stock tracking, payment gateways, shipping/delivery zones, returns/cancellations.
+     * Healthcare / appointment booking: user roles (patient, doctor, admin), scheduling rules, rescheduling/cancellations, reminders/notifications, payment/privacy needs.
+     * Education / school management: student/teacher/admin/parent roles, attendance workflows, grading/assessment rules, family communication channels, data migration & student privacy.
+     * Food delivery: restaurant onboarding, menu/availability updates, delivery staffing & service areas, payment & cancellation workflows.
+     * Customer support chatbot: knowledge base sources, supported topics/languages, human escalation & team routing, operating hours, response-time expectations, customer data privacy.
+     * Inventory management: product/SKU catalogue, stock alert thresholds, update frequency, warehouse/location coverage, purchasing & sales integrations.
+     * Consultancy / portfolio / event / learning platforms: tailor gaps to that domain (e.g., registration & ticketing rules, course structure & progress tracking, lead-capture/booking flow, content ownership).
+
+3. SUPPORTING EVIDENCE:
+   - Provide short, EXACT verbatim substrings copied from the user's request text (no paraphrasing, no ellipses, no invented quotes).
+   - Assign each phrase to ONLY ONE category (confirmed, unclear, or missing).
+   - NEVER reuse the same phrase or overlapping substrings across multiple categories.
+   - Explain clearly in "note" why the excerpt supports that specific classification.
+
+4. STRUCTURED PROJECT BRIEF (projectBriefSections):
+   - projectOverview: concise 2-3 sentence summary of the requested system, app, or website.
+   - confirmedScope: explicitly requested features only.
+   - areasRequiringClarification: features or implementation details needing confirmation.
+   - assumptionsAndScopeBoundaries: clearly labeled working assumptions and scope boundaries (never presented as confirmed facts).
+   - outstandingDecisions: important decisions/inputs needed from the client before development starts.
+
+5. DELIVERABLES CHECKLIST (4 to 7 items):
+   - Concrete, practical, request-specific deliverables (e.g., "Product catalogue and product detail pages", "Student record management", "Website chatbot interface").
+   - NEVER output generic placeholders like "Deliverable 1" or "Item 1".
+   - Set isProposed=false for deliverables directly required by confirmed scope; set isProposed=true for optional or proposed supporting work not explicitly requested.
+
+6. PRIORITISED CLIENT QUESTIONS (4 to 7 items):
+   - Prioritize by impact on core functionality, project scope, technical architecture, security/integrations, and timeline/budget.
+   - Set questionType to "Project Scope" or "Technical Implementation".
+   - Do NOT ask questions whose answers are already explicitly provided in the original request.
+   - Avoid generic filler when specific domain questions are more valuable.`
 
 export class GeminiServiceError extends Error {
   constructor(statusCode, errorTitle, message) {
@@ -97,17 +241,137 @@ function normalizeForMatch(value) {
     .trim()
 }
 
-function filterGroundedEvidence(evidenceItems, requestText) {
+function deduplicateStrings(items) {
+  const seen = new Set()
+  const result = []
+
+  for (const item of items) {
+    const trimmed = item.trim()
+    const key = normalizeForMatch(trimmed)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+
+  return result
+}
+
+/**
+ * Ensures requirements are not duplicated verbatim across Confirmed, Unclear,
+ * and Missing categories.
+ */
+function reconcileRequirementCategories(data) {
+  const confirmed = deduplicateStrings(data.confirmedRequirements)
+  const confirmedSet = new Set(confirmed.map(normalizeForMatch))
+
+  const unclear = deduplicateStrings(data.unclearRequirements).filter(
+    (item) => !confirmedSet.has(normalizeForMatch(item))
+  )
+  const unclearSet = new Set(unclear.map(normalizeForMatch))
+
+  const missing = deduplicateStrings(data.missingRequirements).filter((item) => {
+    const key = normalizeForMatch(item)
+    return !confirmedSet.has(key) && !unclearSet.has(key)
+  })
+
+  return { confirmed, unclear, missing }
+}
+
+/**
+ * Keeps only verbatim substrings grounded in requestText, ensures each excerpt
+ * maps to a single category, and removes duplicate or overlapping excerpts.
+ */
+function validateAndFilterEvidence(evidenceItems, requestText) {
   const normalizedRequest = normalizeForMatch(requestText)
   if (!normalizedRequest) return []
 
-  return evidenceItems.filter((item) => {
-    const normalizedPhrase = normalizeForMatch(item.phrase)
-    return (
-      normalizedPhrase.length > 0 &&
-      normalizedRequest.includes(normalizedPhrase)
+  const accepted = []
+  const seenNormalized = []
+
+  for (const item of evidenceItems) {
+    const normPhrase = normalizeForMatch(item.phrase)
+    if (!normPhrase || !normalizedRequest.includes(normPhrase)) {
+      continue
+    }
+
+    const overlapsExisting = seenNormalized.some(
+      (existing) =>
+        existing === normPhrase ||
+        existing.includes(normPhrase) ||
+        normPhrase.includes(existing)
     )
-  })
+    if (overlapsExisting) {
+      continue
+    }
+
+    seenNormalized.push(normPhrase)
+    accepted.push({
+      phrase: item.phrase.trim(),
+      category: item.category,
+      note: item.note.trim(),
+    })
+  }
+
+  return accepted
+}
+
+function formatBulletList(items, fallbackLine) {
+  if (!items || items.length === 0) {
+    return `- ${fallbackLine}`
+  }
+  return items.map((item) => `- ${item}`).join('\n')
+}
+
+function formatProjectBrief(sections) {
+  return [
+    '### Project Overview',
+    sections.projectOverview.trim(),
+    '',
+    '### Confirmed Scope',
+    formatBulletList(
+      sections.confirmedScope,
+      'No confirmed scope items were explicitly stated.'
+    ),
+    '',
+    '### Areas Requiring Clarification',
+    formatBulletList(
+      sections.areasRequiringClarification,
+      'No ambiguous feature details flagged; confirm operational edge cases before kickoff.'
+    ),
+    '',
+    '### Assumptions and Scope Boundaries',
+    formatBulletList(
+      sections.assumptionsAndScopeBoundaries,
+      'All unstated scope details require client confirmation prior to development.'
+    ),
+    '',
+    '### Outstanding Decisions',
+    formatBulletList(
+      sections.outstandingDecisions,
+      'Confirm timeline, budget, and delivery priorities with the client.'
+    ),
+  ].join('\n')
+}
+
+function sanitizeDeliverables(items) {
+  const seen = new Set()
+  const cleaned = []
+
+  for (const item of items) {
+    const text = item.text.trim()
+    const key = normalizeForMatch(text)
+    if (!key || GENERIC_PLACEHOLDER_PATTERN.test(text) || seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    cleaned.push({
+      id: item.id.trim() || `del-${cleaned.length + 1}`,
+      text,
+      isProposed: Boolean(item.isProposed),
+    })
+  }
+
+  return cleaned
 }
 
 function mapGeminiSdkError(err) {
@@ -135,10 +399,7 @@ function mapGeminiSdkError(err) {
     )
   }
 
-  if (
-    status === 429 ||
-    /RESOURCE_EXHAUSTED|rate limit|quota/i.test(msg)
-  ) {
+  if (status === 429 || /RESOURCE_EXHAUSTED|rate limit|quota/i.test(msg)) {
     return new GeminiServiceError(
       429,
       'Rate Limit Exceeded',
@@ -177,6 +438,32 @@ function mapGeminiSdkError(err) {
   )
 }
 
+async function generateBriefWithRetry(ai, model, requestText, responseJsonSchema) {
+  const MAX_ATTEMPTS = 2
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model,
+        contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTION,
+          responseMimeType: 'application/json',
+          responseJsonSchema,
+          temperature: 0.2,
+        },
+      })
+    } catch (err) {
+      const mapped = mapGeminiSdkError(err)
+      const isTransient = mapped.statusCode === 503 && mapped.errorTitle === 'Service Unavailable'
+      if (!isTransient || attempt === MAX_ATTEMPTS) {
+        throw mapped
+      }
+      await new Promise((resolve) => setTimeout(resolve, 700))
+    }
+  }
+}
+
 export async function analyzeRequestWithGemini(requestText) {
   const apiKey = process.env.GEMINI_API_KEY?.trim()
   if (!apiKey) {
@@ -191,23 +478,14 @@ export async function analyzeRequestWithGemini(requestText) {
   const ai = new GoogleGenAI({ apiKey })
 
   const { $schema: _schemaDraft, ...responseJsonSchema } =
-    z.toJSONSchema(briefAnalysisSchema)
+    z.toJSONSchema(geminiOutputSchema)
 
-  let response
-  try {
-    response = await ai.models.generateContent({
-      model,
-      contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
-      config: {
-        systemInstruction: SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseJsonSchema,
-        temperature: 0.2,
-      },
-    })
-  } catch (err) {
-    throw mapGeminiSdkError(err)
-  }
+  const response = await generateBriefWithRetry(
+    ai,
+    model,
+    requestText,
+    responseJsonSchema
+  )
 
   const rawText = response?.text?.trim()
   if (!rawText) {
@@ -229,8 +507,8 @@ export async function analyzeRequestWithGemini(requestText) {
     )
   }
 
-  const validated = briefAnalysisSchema.safeParse(parsedJson)
-  if (!validated.success) {
+  const validatedRaw = geminiOutputSchema.safeParse(parsedJson)
+  if (!validatedRaw.success) {
     throw new GeminiServiceError(
       502,
       'Invalid AI Response',
@@ -238,15 +516,16 @@ export async function analyzeRequestWithGemini(requestText) {
     )
   }
 
-  const groundedEvidence = filterGroundedEvidence(
-    validated.data.supportingEvidence,
+  const { confirmed, unclear, missing } = reconcileRequirementCategories(
+    validatedRaw.data
+  )
+
+  const groundedEvidence = validateAndFilterEvidence(
+    validatedRaw.data.supportingEvidence,
     requestText
   )
 
-  if (
-    validated.data.supportingEvidence.length > 0 &&
-    groundedEvidence.length === 0
-  ) {
+  if (groundedEvidence.length === 0) {
     throw new GeminiServiceError(
       502,
       'Invalid AI Response',
@@ -254,12 +533,40 @@ export async function analyzeRequestWithGemini(requestText) {
     )
   }
 
+  const formattedBrief = formatProjectBrief(
+    validatedRaw.data.projectBriefSections
+  )
+  const sanitizedDeliverables = sanitizeDeliverables(
+    validatedRaw.data.deliverablesChecklist
+  )
+
+  const finalPayload = {
+    confirmedRequirements: confirmed,
+    unclearRequirements: unclear,
+    missingRequirements: missing,
+    supportingEvidence: groundedEvidence,
+    projectBrief: formattedBrief,
+    deliverablesChecklist: sanitizedDeliverables,
+    clientQuestions: validatedRaw.data.clientQuestions.map((q, index) => ({
+      id: q.id.trim() || `q-${index + 1}`,
+      priority: q.priority,
+      questionType: q.questionType,
+      question: q.question.trim(),
+      rationale: q.rationale.trim(),
+    })),
+  }
+
+  const validatedFinal = briefAnalysisSchema.safeParse(finalPayload)
+  if (!validatedFinal.success) {
+    throw new GeminiServiceError(
+      502,
+      'Invalid AI Response',
+      'The AI service returned an incomplete or invalid brief.'
+    )
+  }
+
   return {
-    analysis: {
-      ...validated.data,
-      supportingEvidence: groundedEvidence,
-    },
+    analysis: validatedFinal.data,
     model,
   }
 }
-

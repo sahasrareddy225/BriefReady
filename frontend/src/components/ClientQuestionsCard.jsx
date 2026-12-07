@@ -72,11 +72,18 @@ function ClientQuestionsCard({ questions = [] }) {
                   <span className="text-xs font-semibold text-slate-500">
                     Question {index + 1}
                   </span>
-                  <span
-                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeStyle}`}
-                  >
-                    {item.priority} Priority
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {item.questionType && (
+                      <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                        {item.questionType}
+                      </span>
+                    )}
+                    <span
+                      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeStyle}`}
+                    >
+                      {item.priority} Priority
+                    </span>
+                  </div>
                 </div>
                 <p className="mt-2 text-sm font-medium leading-relaxed text-slate-900">
                   {item.question}

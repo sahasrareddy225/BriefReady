@@ -11,7 +11,12 @@ const API_BASE_URL = (ENV_BASE_URL || 'http://localhost:5000').replace(
 const ANALYZE_ENDPOINT = `${API_BASE_URL}/api/brief/analyze`
 
 function normalizeBriefResponse(data) {
-  if (!data || typeof data !== 'object' || typeof data.projectBrief !== 'string') {
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    typeof data.projectBrief !== 'string' ||
+    !data.projectBrief.trim()
+  ) {
     throw new Error('Received an unexpected response format from the server.')
   }
 
@@ -30,11 +35,14 @@ function normalizeBriefResponse(data) {
       : [],
     projectBrief: data.projectBrief,
     deliverablesChecklist: Array.isArray(data.deliverablesChecklist)
-      ? data.deliverablesChecklist.map((item, index) => ({
-          id: item?.id || `del-${index + 1}`,
-          text: typeof item?.text === 'string' ? item.text : '',
-          completed: Boolean(item?.completed),
-        }))
+      ? data.deliverablesChecklist
+          .filter((item) => typeof item?.text === 'string' && item.text.trim())
+          .map((item, index) => ({
+            id: item?.id || `del-${index + 1}`,
+            text: item.text.trim(),
+            completed: Boolean(item?.completed),
+            isProposed: Boolean(item?.isProposed),
+          }))
       : [],
     clientQuestions: Array.isArray(data.clientQuestions)
       ? data.clientQuestions
