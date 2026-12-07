@@ -137,6 +137,8 @@ BriefReady/
 │   ├── index.html
 │   ├── package.json
 │   └── vite.config.js
+├── docs/
+│   └── screenshots/                  # Application screenshots for README
 └── README.md
 ```
 
@@ -373,13 +375,17 @@ Content-Type: application/json
 
 ## Screenshots
 
-*(No application screenshots are currently stored in the repository. Add screenshots to a `docs/screenshots/` folder and update the paths below.)*
+### Input & Analysis Workspace
+![BriefReady Input and Analysis Workspace](docs/screenshots/input-workspace.png)
 
-| View | Preview |
-| :--- | :--- |
-| **Input & Analysis Workspace** | `![BriefReady Input View](docs/screenshots/input-workspace.png)` *(Placeholder)* |
-| **Requirements & Supporting Evidence** | `![Requirements and Evidence](docs/screenshots/requirements-evidence.png)` *(Placeholder)* |
-| **Editable Brief, Checklist & Client Questions** | `![Brief and Checklist](docs/screenshots/brief-checklist-questions.png)` *(Placeholder)* |
+### Requirements Classification & Supporting Evidence
+![Confirmed, Unclear, Missing Requirements and Supporting Phrases](docs/screenshots/requirements-evidence.jpg)
+
+### Editable Project Brief & Deliverables Checklist
+![Editable Project Brief and Deliverables Checklist with Proposed Badge](docs/screenshots/brief-and-deliverables.jpg)
+
+### Prioritised Client Questions
+![Prioritised Questions for the Client with Question Type and Priority Badges](docs/screenshots/client-questions.jpg)
 
 ---
 
