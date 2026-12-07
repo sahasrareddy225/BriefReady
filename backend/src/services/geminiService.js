@@ -6,8 +6,10 @@ const FALLBACK_GEMINI_MODELS = [
   'gemini-3.1-flash-lite',
   'gemini-3.5-flash',
   'gemini-3.7-flash',
+  'gemini-3.8-flash',
 ]
-const GEMINI_ATTEMPT_TIMEOUT_MS = 18000
+const PRIMARY_TIMEOUT_MS = 14000
+const FALLBACK_TIMEOUT_MS = 16000
 
 const GENERIC_PLACEHOLDER_PATTERN =
   /^(deliverable|item|task|step|feature|module|phase|milestone|requirement|question|tbd|n\/a|none|placeholder)\s*#?\d*$/i
@@ -446,71 +448,105 @@ function mapGeminiSdkError(err) {
   )
 }
 
+async function callGeminiModel(
+  ai,
+  model,
+  requestText,
+  responseJsonSchema,
+  signal
+) {
+  const response = await ai.models.generateContent({
+    model,
+    contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
+    config: {
+      systemInstruction: SYSTEM_INSTRUCTION,
+      responseMimeType: 'application/json',
+      responseJsonSchema,
+      temperature: 0.2,
+      abortSignal: signal,
+    },
+  })
+  return { response, modelUsed: model }
+}
+
 async function generateBriefWithFallback(
   ai,
   primaryModel,
   requestText,
   responseJsonSchema
 ) {
-  const candidates = [
-    primaryModel,
-    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== primaryModel),
-  ]
+  let primaryError = null
 
-  let lastMappedError = null
+  try {
+    return await callGeminiModel(
+      ai,
+      primaryModel,
+      requestText,
+      responseJsonSchema,
+      AbortSignal.timeout(PRIMARY_TIMEOUT_MS)
+    )
+  } catch (err) {
+    primaryError = mapGeminiSdkError(err)
 
-  for (let i = 0; i < candidates.length; i++) {
-    const candidateModel = candidates[i]
-    const maxAttempts = i === 0 ? 2 : 1
+    if (
+      primaryError.statusCode === 502 &&
+      primaryError.errorTitle === 'AI Authentication Error'
+    ) {
+      throw primaryError
+    }
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const response = await ai.models.generateContent({
-          model: candidateModel,
-          contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: 'application/json',
-            responseJsonSchema,
-            temperature: 0.2,
-            abortSignal: AbortSignal.timeout(GEMINI_ATTEMPT_TIMEOUT_MS),
-          },
-        })
-        return { response, modelUsed: candidateModel }
-      } catch (err) {
-        const mapped = mapGeminiSdkError(err)
-        lastMappedError = mapped
-
-        // Never retry or fall back on invalid credentials.
-        if (mapped.statusCode === 502 && mapped.errorTitle === 'AI Authentication Error') {
-          throw mapped
-        }
-
-        const isRetryableOnSameModel =
-          mapped.statusCode === 503 && attempt < maxAttempts
-        if (isRetryableOnSameModel) {
-          await new Promise((resolve) => setTimeout(resolve, 400))
-          continue
-        }
-
-        const canTryFallback =
-          mapped.statusCode === 503 || mapped.statusCode === 429
-        if (!canTryFallback) {
-          throw mapped
-        }
-        break
-      }
+    const canTryFallback =
+      primaryError.statusCode === 503 || primaryError.statusCode === 429
+    if (!canTryFallback) {
+      throw primaryError
     }
   }
 
-  throw (
-    lastMappedError ||
-    new GeminiServiceError(
-      503,
-      'Service Unavailable',
-      'AI service is currently unavailable. Please try again shortly.'
-    )
+  const fallbacks = FALLBACK_GEMINI_MODELS.filter((m) => m !== primaryModel)
+  if (fallbacks.length === 0) {
+    throw primaryError
+  }
+
+  const fallbackController = new AbortController()
+  const timeoutId = setTimeout(
+    () => fallbackController.abort(new Error('Fallback timed out')),
+    FALLBACK_TIMEOUT_MS
   )
+
+  try {
+    const result = await Promise.any(
+      fallbacks.map(async (model) => {
+        try {
+          return await callGeminiModel(
+            ai,
+            model,
+            requestText,
+            responseJsonSchema,
+            fallbackController.signal
+          )
+        } catch (err) {
+          throw mapGeminiSdkError(err)
+        }
+      })
+    )
+    fallbackController.abort()
+    return result
+  } catch (aggregateErr) {
+    const errors =
+      aggregateErr && Array.isArray(aggregateErr.errors)
+        ? aggregateErr.errors
+        : []
+    const authErr = errors.find(
+      (e) =>
+        e instanceof GeminiServiceError &&
+        e.statusCode === 502 &&
+        e.errorTitle === 'AI Authentication Error'
+    )
+    if (authErr) throw authErr
+    throw errors[0] || primaryError
+  } finally {
+    clearTimeout(timeoutId)
+  }
 }
 
 export async function analyzeRequestWithGemini(requestText) {
