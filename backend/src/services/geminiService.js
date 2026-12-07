@@ -2,6 +2,12 @@ import { ApiError, GoogleGenAI } from '@google/genai'
 import { z } from 'zod'
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const FALLBACK_GEMINI_MODELS = [
+  'gemini-3.1-flash-lite',
+  'gemini-3.5-flash',
+  'gemini-3.7-flash',
+]
+const GEMINI_ATTEMPT_TIMEOUT_MS = 18000
 
 const GENERIC_PLACEHOLDER_PATTERN =
   /^(deliverable|item|task|step|feature|module|phase|milestone|requirement|question|tbd|n\/a|none|placeholder)\s*#?\d*$/i
@@ -416,11 +422,13 @@ function mapGeminiSdkError(err) {
   }
 
   if (
+    err?.name === 'TimeoutError' ||
+    err?.name === 'AbortError' ||
     status === 500 ||
     status === 502 ||
     status === 503 ||
     status === 504 ||
-    /UNAVAILABLE|DEADLINE_EXCEEDED|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed/i.test(
+    /UNAVAILABLE|DEADLINE_EXCEEDED|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|fetch failed|timed out|aborted/i.test(
       msg
     )
   ) {
@@ -438,30 +446,71 @@ function mapGeminiSdkError(err) {
   )
 }
 
-async function generateBriefWithRetry(ai, model, requestText, responseJsonSchema) {
-  const MAX_ATTEMPTS = 2
+async function generateBriefWithFallback(
+  ai,
+  primaryModel,
+  requestText,
+  responseJsonSchema
+) {
+  const candidates = [
+    primaryModel,
+    ...FALLBACK_GEMINI_MODELS.filter((m) => m !== primaryModel),
+  ]
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    try {
-      return await ai.models.generateContent({
-        model,
-        contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTION,
-          responseMimeType: 'application/json',
-          responseJsonSchema,
-          temperature: 0.2,
-        },
-      })
-    } catch (err) {
-      const mapped = mapGeminiSdkError(err)
-      const isTransient = mapped.statusCode === 503 && mapped.errorTitle === 'Service Unavailable'
-      if (!isTransient || attempt === MAX_ATTEMPTS) {
-        throw mapped
+  let lastMappedError = null
+
+  for (let i = 0; i < candidates.length; i++) {
+    const candidateModel = candidates[i]
+    const maxAttempts = i === 0 ? 2 : 1
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await ai.models.generateContent({
+          model: candidateModel,
+          contents: `Analyze the following client project request and return the structured JSON response:\n\n"""\n${requestText}\n"""`,
+          config: {
+            systemInstruction: SYSTEM_INSTRUCTION,
+            responseMimeType: 'application/json',
+            responseJsonSchema,
+            temperature: 0.2,
+            abortSignal: AbortSignal.timeout(GEMINI_ATTEMPT_TIMEOUT_MS),
+          },
+        })
+        return { response, modelUsed: candidateModel }
+      } catch (err) {
+        const mapped = mapGeminiSdkError(err)
+        lastMappedError = mapped
+
+        // Never retry or fall back on invalid credentials.
+        if (mapped.statusCode === 502 && mapped.errorTitle === 'AI Authentication Error') {
+          throw mapped
+        }
+
+        const isRetryableOnSameModel =
+          mapped.statusCode === 503 && attempt < maxAttempts
+        if (isRetryableOnSameModel) {
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          continue
+        }
+
+        const canTryFallback =
+          mapped.statusCode === 503 || mapped.statusCode === 429
+        if (!canTryFallback) {
+          throw mapped
+        }
+        break
       }
-      await new Promise((resolve) => setTimeout(resolve, 700))
     }
   }
+
+  throw (
+    lastMappedError ||
+    new GeminiServiceError(
+      503,
+      'Service Unavailable',
+      'AI service is currently unavailable. Please try again shortly.'
+    )
+  )
 }
 
 export async function analyzeRequestWithGemini(requestText) {
@@ -474,15 +523,15 @@ export async function analyzeRequestWithGemini(requestText) {
     )
   }
 
-  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL
+  const primaryModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL
   const ai = new GoogleGenAI({ apiKey })
 
   const { $schema: _schemaDraft, ...responseJsonSchema } =
     z.toJSONSchema(geminiOutputSchema)
 
-  const response = await generateBriefWithRetry(
+  const { response, modelUsed } = await generateBriefWithFallback(
     ai,
-    model,
+    primaryModel,
     requestText,
     responseJsonSchema
   )
@@ -567,6 +616,6 @@ export async function analyzeRequestWithGemini(requestText) {
 
   return {
     analysis: validatedFinal.data,
-    model,
+    model: modelUsed,
   }
 }
