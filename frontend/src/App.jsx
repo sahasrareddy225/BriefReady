@@ -1,9 +1,15 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Header from './components/Header.jsx'
 import RequestInputSection from './components/RequestInputSection.jsx'
 import ResultsSection from './components/ResultsSection.jsx'
 import { TEMPORARY_SAMPLE_REQUEST } from './data/sampleBrief.js'
-import { analyzeProjectRequest } from './services/briefApi.js'
+import {
+  analyzeProjectRequest,
+  warmBackendHealth,
+} from './services/briefApi.js'
+
+const DEFAULT_LOADING_MESSAGE =
+  'Analyzing client request and structuring project brief...'
 
 function App() {
   const [requestText, setRequestText] = useState('')
@@ -11,14 +17,22 @@ function App() {
   const [briefText, setBriefText] = useState('')
   const [checklistItems, setChecklistItems] = useState([])
   const [isLoading, setIsLoading] = useState(false)
+  const [loadingMessage, setLoadingMessage] = useState(DEFAULT_LOADING_MESSAGE)
   const [error, setError] = useState(null)
+
+  useEffect(() => {
+    warmBackendHealth()
+  }, [])
 
   async function handleAnalyze() {
     setError(null)
+    setLoadingMessage(DEFAULT_LOADING_MESSAGE)
     setIsLoading(true)
 
     try {
-      const result = await analyzeProjectRequest(requestText)
+      const result = await analyzeProjectRequest(requestText, {
+        onStatusChange: (message) => setLoadingMessage(message),
+      })
       setAnalysisResult(result)
       setBriefText(result.projectBrief)
       setChecklistItems(result.deliverablesChecklist)
@@ -30,6 +44,7 @@ function App() {
       )
     } finally {
       setIsLoading(false)
+      setLoadingMessage(DEFAULT_LOADING_MESSAGE)
     }
   }
 
@@ -95,6 +110,7 @@ function App() {
           briefText={briefText}
           checklistItems={checklistItems}
           isLoading={isLoading}
+          loadingMessage={loadingMessage}
           error={error}
           onDismissError={() => setError(null)}
           onChangeBrief={setBriefText}

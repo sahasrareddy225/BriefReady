@@ -8,7 +8,19 @@ const API_BASE_URL = (ENV_BASE_URL || 'http://localhost:5000').replace(
   ''
 )
 
+const HEALTH_ENDPOINT = `${API_BASE_URL}/api/health`
 const ANALYZE_ENDPOINT = `${API_BASE_URL}/api/brief/analyze`
+
+const TRANSIENT_STATUS_CODES = new Set([502, 503, 504])
+const FRONTEND_RETRY_DELAY_MS = 2000
+
+/**
+ * Fires a lightweight non-blocking health ping on page load so sleeping
+ * backend hosts (such as Render free instances) begin waking up early.
+ */
+export function warmBackendHealth() {
+  fetch(HEALTH_ENDPOINT, { method: 'GET' }).catch(() => {})
+}
 
 function normalizeBriefResponse(data) {
   if (
@@ -67,18 +79,7 @@ function normalizeBriefResponse(data) {
   }
 }
 
-/**
- * Sends a client project request to the BriefReady backend for Gemini analysis.
- *
- * @param {string} requestText
- */
-export async function analyzeProjectRequest(requestText) {
-  const trimmed = typeof requestText === 'string' ? requestText.trim() : ''
-
-  if (!trimmed) {
-    throw new Error('Please paste a client request before analyzing.')
-  }
-
+async function sendAnalyzeRequest(trimmedText) {
   let response
   try {
     response = await fetch(ANALYZE_ENDPOINT, {
@@ -86,12 +87,14 @@ export async function analyzeProjectRequest(requestText) {
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ requestText: trimmed }),
+      body: JSON.stringify({ requestText: trimmedText }),
     })
   } catch {
-    throw new Error(
+    const netErr = new Error(
       `Unable to connect to the BriefReady backend at ${API_BASE_URL}. Ensure the backend server is running.`
     )
+    netErr.isTransient = true
+    throw netErr
   }
 
   let payload = null
@@ -111,8 +114,39 @@ export async function analyzeProjectRequest(requestText) {
       payload?.error ||
       `Request failed with status ${response.status}.`
 
-    throw new Error(errorMessage)
+    const httpErr = new Error(errorMessage)
+    httpErr.isTransient = TRANSIENT_STATUS_CODES.has(response.status)
+    throw httpErr
   }
 
   return normalizeBriefResponse(payload)
+}
+
+/**
+ * Sends a client project request to the BriefReady backend for Gemini analysis.
+ * Automatically retries once on transient 502/503/504 or cold-start errors.
+ *
+ * @param {string} requestText
+ * @param {{ onStatusChange?: (message: string) => void }} [options]
+ */
+export async function analyzeProjectRequest(requestText, options = {}) {
+  const trimmed = typeof requestText === 'string' ? requestText.trim() : ''
+
+  if (!trimmed) {
+    throw new Error('Please paste a client request before analyzing.')
+  }
+
+  try {
+    return await sendAnalyzeRequest(trimmed)
+  } catch (err) {
+    if (!err?.isTransient) {
+      throw err
+    }
+
+    options.onStatusChange?.(
+      'AI service is experiencing high demand — retrying automatically...'
+    )
+    await new Promise((resolve) => setTimeout(resolve, FRONTEND_RETRY_DELAY_MS))
+    return await sendAnalyzeRequest(trimmed)
+  }
 }

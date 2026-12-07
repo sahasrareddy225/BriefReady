@@ -2,14 +2,9 @@ import { ApiError, GoogleGenAI } from '@google/genai'
 import { z } from 'zod'
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
-const FALLBACK_GEMINI_MODELS = [
-  'gemini-3.1-flash-lite',
-  'gemini-3.5-flash',
-  'gemini-3.7-flash',
-  'gemini-3.8-flash',
-]
-const PRIMARY_TIMEOUT_MS = 14000
-const FALLBACK_TIMEOUT_MS = 16000
+const PRIMARY_TIMEOUT_MS = 18000
+const FALLBACK_WAVE_TIMEOUT_MS = 9500
+const TOTAL_RETRY_BUDGET_MS = 24000
 
 const GENERIC_PLACEHOLDER_PATTERN =
   /^(deliverable|item|task|step|feature|module|phase|milestone|requirement|question|tbd|n\/a|none|placeholder)\s*#?\d*$/i
@@ -469,12 +464,66 @@ async function callGeminiModel(
   return { response, modelUsed: model }
 }
 
+async function raceModels(
+  ai,
+  models,
+  requestText,
+  responseJsonSchema,
+  timeoutMs
+) {
+  const controller = new AbortController()
+  const timeoutId = setTimeout(
+    () => controller.abort(new Error('Fallback wave timed out')),
+    timeoutMs
+  )
+
+  try {
+    const result = await Promise.any(
+      models.map(async (model) => {
+        try {
+          return await callGeminiModel(
+            ai,
+            model,
+            requestText,
+            responseJsonSchema,
+            controller.signal
+          )
+        } catch (err) {
+          throw mapGeminiSdkError(err)
+        }
+      })
+    )
+    controller.abort()
+    return result
+  } catch (aggregateErr) {
+    const errors =
+      aggregateErr && Array.isArray(aggregateErr.errors)
+        ? aggregateErr.errors
+        : []
+    const authErr = errors.find(
+      (e) =>
+        e instanceof GeminiServiceError &&
+        e.statusCode === 502 &&
+        e.errorTitle === 'AI Authentication Error'
+    )
+    if (authErr) throw authErr
+    throw errors[0] || new GeminiServiceError(
+      503,
+      'Service Unavailable',
+      'AI service is currently unavailable. Please try again shortly.'
+    )
+  } finally {
+    clearTimeout(timeoutId)
+  }
+}
+
 async function generateBriefWithFallback(
   ai,
   primaryModel,
   requestText,
   responseJsonSchema
 ) {
+  const startTime = Date.now()
   let primaryError = null
 
   try {
@@ -502,51 +551,55 @@ async function generateBriefWithFallback(
     }
   }
 
-  const fallbacks = FALLBACK_GEMINI_MODELS.filter((m) => m !== primaryModel)
-  if (fallbacks.length === 0) {
-    throw primaryError
+  // Wave 2: brief pause if primary failed quickly, then race two distinct flash models.
+  if (Date.now() - startTime < 5000) {
+    await new Promise((resolve) => setTimeout(resolve, 800))
   }
 
-  const fallbackController = new AbortController()
-  const timeoutId = setTimeout(
-    () => fallbackController.abort(new Error('Fallback timed out')),
-    FALLBACK_TIMEOUT_MS
+  const wave2Models = ['gemini-3.1-flash-lite', 'gemini-3.6-flash'].filter(
+    (m) => m !== primaryModel
   )
+  let lastError = primaryError
 
-  try {
-    const result = await Promise.any(
-      fallbacks.map(async (model) => {
-        try {
-          return await callGeminiModel(
-            ai,
-            model,
-            requestText,
-            responseJsonSchema,
-            fallbackController.signal
-          )
-        } catch (err) {
-          throw mapGeminiSdkError(err)
-        }
-      })
-    )
-    fallbackController.abort()
-    return result
-  } catch (aggregateErr) {
-    const errors =
-      aggregateErr && Array.isArray(aggregateErr.errors)
-        ? aggregateErr.errors
-        : []
-    const authErr = errors.find(
-      (e) =>
-        e instanceof GeminiServiceError &&
-        e.statusCode === 502 &&
-        e.errorTitle === 'AI Authentication Error'
-    )
-    if (authErr) throw authErr
-    throw errors[0] || primaryError
-  } finally {
-    clearTimeout(timeoutId)
+  if (wave2Models.length > 0 && Date.now() - startTime < TOTAL_RETRY_BUDGET_MS) {
+    try {
+      return await raceModels(
+        ai,
+        wave2Models,
+        requestText,
+        responseJsonSchema,
+        FALLBACK_WAVE_TIMEOUT_MS
+      )
+    } catch (err) {
+      lastError = err
+      if (
+        err instanceof GeminiServiceError &&
+        err.statusCode === 502 &&
+        err.errorTitle === 'AI Authentication Error'
+      ) {
+        throw err
+      }
+    }
   }
+
+  // Wave 3: final staggered retry with primary + secondary flash model if time remains.
+  if (Date.now() - startTime < TOTAL_RETRY_BUDGET_MS - 4000) {
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    const wave3Models = [...new Set([primaryModel, 'gemini-3.7-flash'])]
+    try {
+      return await raceModels(
+        ai,
+        wave3Models,
+        requestText,
+        responseJsonSchema,
+        FALLBACK_WAVE_TIMEOUT_MS
+      )
+    } catch (err) {
+      lastError = err
+    }
+  }
+
+  throw lastError
 }
 
 export async function analyzeRequestWithGemini(requestText) {

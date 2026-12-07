@@ -9,6 +9,7 @@ function ResultsSection({
   briefText,
   checklistItems,
   isLoading,
+  loadingMessage,
   error,
   onDismissError,
   onChangeBrief,
@@ -66,7 +67,8 @@ function ResultsSection({
           <div className="flex items-center gap-3">
             <div className="h-4 w-4 animate-spin rounded-full border-2 border-indigo-600 border-t-transparent" />
             <p className="text-sm font-medium text-slate-700">
-              Analyzing client request and structuring project brief...
+              {loadingMessage ||
+                'Analyzing client request and structuring project brief...'}
             </p>
           </div>
           <div className="grid gap-4 md:grid-cols-3">
