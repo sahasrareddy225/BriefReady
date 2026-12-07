@@ -73,11 +73,12 @@ function ClientQuestionsCard({ questions = [] }) {
                     Question {index + 1}
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {item.questionType && (
-                      <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                        {item.questionType}
-                      </span>
-                    )}
+                    {typeof item.questionType === 'string' &&
+                      item.questionType.trim() && (
+                        <span className="inline-flex items-center rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          {item.questionType.trim()}
+                        </span>
+                      )}
                     <span
                       className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeStyle}`}
                     >

@@ -41,11 +41,27 @@ function normalizeBriefResponse(data) {
             id: item?.id || `del-${index + 1}`,
             text: item.text.trim(),
             completed: Boolean(item?.completed),
-            isProposed: Boolean(item?.isProposed),
+            isProposed: item?.isProposed === true,
           }))
       : [],
     clientQuestions: Array.isArray(data.clientQuestions)
       ? data.clientQuestions
+          .filter(
+            (item) =>
+              typeof item?.question === 'string' && item.question.trim()
+          )
+          .map((item, index) => ({
+            id: item?.id || `q-${index + 1}`,
+            priority: item?.priority || 'Low',
+            questionType:
+              typeof item?.questionType === 'string' &&
+              item.questionType.trim()
+                ? item.questionType.trim()
+                : undefined,
+            question: item.question.trim(),
+            rationale:
+              typeof item?.rationale === 'string' ? item.rationale.trim() : '',
+          }))
       : [],
     meta: data.meta && typeof data.meta === 'object' ? data.meta : null,
   }
